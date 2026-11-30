@@ -1,0 +1,30 @@
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index ae7f6c5cf6ea35464ad4b78e7c478e576ae17b11..46f456ddfe6bed365e8a0123aa5d16f7d4af287b 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -1791,6 +1791,8 @@ struct memcomp_deferred {
+ 	struct list_head *free_folios;
+ 	struct list_head *ret_folios;
+ 	struct reclaim_stat *stat;
++	/* Urgent reclaim pays the synchronous tail to make progress now. */
++	bool urgent;
+ 	unsigned int nr_reclaimed;
+ };
+ 
+@@ -1809,7 +1811,7 @@ static bool memcomp_may_defer(struct memcomp_deferred *d,
+ 	 * inline avoids the queue-and-wait tail without costing anything
+ 	 * elsewhere.  kswapd keeps the asynchronous path.
+ 	 */
+-	if (d->source != MEMCOMP_RECLAIM_KSWAPD)
++	if (d->source != MEMCOMP_RECLAIM_KSWAPD || d->urgent)
+ 		return false;
+ 	if (folio_nr_pages(folio) > MEMCOMP_ASYNC_PAGES)
+ 		return false;
+@@ -2043,6 +2045,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		.free_folios = &free_folios,
+ 		.ret_folios = &ret_folios,
+ 		.stat = stat,
++		.urgent = sc->priority < DEF_PRIORITY - 2,
+ 	};
+ #endif
+ 
