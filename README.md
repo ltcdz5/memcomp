@@ -1,3 +1,5 @@
+> **Downstream 6.1 port:** this branch is the Linux 6.1.157 / SM8650 port used by Pulse2. Start with [PORTING-6.1.md](PORTING-6.1.md) and [patches/6.1/README.md](patches/6.1/README.md). The upstream Linux 6.12 RFC README follows.
+
 # memcomp
 
 memcomp is a compressed backing store for Linux. When the kernel reclaims
