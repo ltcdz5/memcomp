@@ -1,0 +1,237 @@
+diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
+index 1ac1bdd..c95edb0 100644
+--- a/include/linux/memcomp.h
++++ b/include/linux/memcomp.h
+@@ -52,6 +52,7 @@ struct memcomp_ref {
+ enum memcomp_reclaim_source {
+ 	MEMCOMP_RECLAIM_DIRECT,
+ 	MEMCOMP_RECLAIM_KSWAPD,
++	MEMCOMP_RECLAIM_PROACTIVE,
+ 	MEMCOMP_RECLAIM_SOURCE_NR,
+ };
+ 
+@@ -64,6 +65,9 @@ enum memcomp_anon_fail_event {
+ 
+ #ifdef CONFIG_MEMCOMP
+ 
++/* Runtime switch: allow memcg proactive reclaim to use async batches. */
++extern bool memcomp_async_proactive;
++
+ bool memcomp_available(void);
+ /* tmpfs/ashmem compression; opt out via memcomp.shmem=0. */
+ bool memcomp_shmem_enabled(void);
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+index 3d9288e..5bb2113 100644
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -3125,7 +3125,7 @@ memcomp_get_comp_ctx(enum memcomp_payload_mode mode,
+ 	can_retry = memcomp_can_retry_alloc();
+ 	background = memcomp_comp_ctx_background(mode, source, can_retry);
+ 	if (mode != MEMCOMP_PAYLOAD_BEST_EFFORT &&
+-	    source != MEMCOMP_RECLAIM_DIRECT)
++	    source == MEMCOMP_RECLAIM_KSWAPD)
+ 		WARN_ON_ONCE(!can_retry);
+ 	allow_borrow = mode == MEMCOMP_PAYLOAD_MUST_SUCCEED &&
+ 		       !background && miss;
+@@ -6143,6 +6143,27 @@ static ssize_t async_enabled_store(struct kobject *kobj,
+ 	return count;
+ }
+ 
++static ssize_t async_proactive_show(struct kobject *kobj,
++				    struct kobj_attribute *attr, char *buf)
++{
++	return sysfs_emit(buf, "%u\n", READ_ONCE(memcomp_async_proactive));
++}
++
++static ssize_t async_proactive_store(struct kobject *kobj,
++				     struct kobj_attribute *attr,
++				     const char *buf, size_t count)
++{
++	bool enabled;
++
++	if (kstrtobool(buf, &enabled))
++		return -EINVAL;
++	if (!memcomp_is_enabled())
++		return -EOPNOTSUPP;
++
++	WRITE_ONCE(memcomp_async_proactive, enabled);
++	return count;
++}
++
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+ static DEFINE_PER_CPU(u64, memcomp_early_free_batches);
+ static DEFINE_PER_CPU(u64, memcomp_early_free_sync_pages);
+@@ -6676,6 +6697,9 @@ static ssize_t context_sources_show(struct kobject *kobj,
+ 	stats = &memcomp_ctx_source_timing[MEMCOMP_RECLAIM_KSWAPD];
+ 	wait = &memcomp_ctx_source_wait[MEMCOMP_RECLAIM_KSWAPD];
+ 	at = memcomp_context_source_emit(buf, at, "kswapd", stats, wait);
++	stats = &memcomp_ctx_source_timing[MEMCOMP_RECLAIM_PROACTIVE];
++	wait = &memcomp_ctx_source_wait[MEMCOMP_RECLAIM_PROACTIVE];
++	at = memcomp_context_source_emit(buf, at, "proactive", stats, wait);
+ 	return at;
+ }
+ 
+@@ -6829,6 +6853,7 @@ static struct kobj_attribute stat_attr = __ATTR_RO(stat);
+ static struct kobj_attribute compressor_attr = __ATTR_RO(compressor);
+ static struct kobj_attribute boot_compressor_attr = __ATTR_RW(boot_compressor);
+ static struct kobj_attribute async_enabled_attr = __ATTR_RW(async_enabled);
++static struct kobj_attribute async_proactive_attr = __ATTR_RW(async_proactive);
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+ static struct kobj_attribute placement_events_attr =
+ 	__ATTR_RO(placement_events);
+@@ -6848,6 +6873,7 @@ static struct attribute *memcomp_attrs[] = {
+ 	&compressor_attr.attr,
+ 	&boot_compressor_attr.attr,
+ 	&async_enabled_attr.attr,
++	&async_proactive_attr.attr,
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+ 	&placement_events_attr.attr,
+ 	&packed_swap_events_attr.attr,
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index d09c948..85f1af6 100755
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -1771,6 +1771,7 @@ static int __init memcomp_early_free_setup(char *value)
+ __setup("memcomp.early_free=", memcomp_early_free_setup);
+ 
+ static bool memcomp_async_urgent __ro_after_init;
++bool memcomp_async_proactive __read_mostly;
+ 
+ static int __init memcomp_async_urgent_setup(char *value)
+ {
+@@ -1778,6 +1779,12 @@ static int __init memcomp_async_urgent_setup(char *value)
+ }
+ __setup("memcomp.async_urgent=", memcomp_async_urgent_setup);
+ 
++static int __init memcomp_async_proactive_setup(char *value)
++{
++	return !kstrtobool(value, &memcomp_async_proactive);
++}
++__setup("memcomp.async_proactive=", memcomp_async_proactive_setup);
++
+ #define MEMCOMP_EARLY_FREE_PAGES 16
+ 
+ struct memcomp_free_batch {
+@@ -1914,7 +1921,8 @@ static void memcomp_deferred_bind(struct memcomp_deferred *d,
+ 	d->target_memcg = target_memcg;
+ 	d->urgent = urgent;
+ 	d->persistent = persistent;
+-	d->nr_reclaimed = 0;
++	if (!persistent)
++		d->nr_reclaimed = 0;
+ }
+ 
+ static void memcomp_deferred_drain(struct memcomp_deferred *d,
+@@ -1960,8 +1968,13 @@ static bool memcomp_may_defer(struct memcomp_deferred *d,
+ 	 * inline avoids the queue-and-wait tail without costing anything
+ 	 * elsewhere.  kswapd keeps the asynchronous path.
+ 	 */
+-	if (d->source != MEMCOMP_RECLAIM_KSWAPD ||
+-	    (d->urgent && !memcomp_async_urgent))
++	if (d->source != MEMCOMP_RECLAIM_KSWAPD &&
++	    d->source != MEMCOMP_RECLAIM_PROACTIVE)
++		return false;
++	if (d->source == MEMCOMP_RECLAIM_PROACTIVE &&
++	    !READ_ONCE(memcomp_async_proactive))
++		return false;
++	if (d->urgent && !memcomp_async_urgent)
+ 		return false;
+ 	if (folio_nr_pages(folio) > MEMCOMP_ASYNC_PAGES)
+ 		return false;
+@@ -2270,6 +2283,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 	}
+ 	memcomp_deferred_bind(mc_deferred,
+ 			      current_is_kswapd() ? MEMCOMP_RECLAIM_KSWAPD :
++			      sc->proactive ? MEMCOMP_RECLAIM_PROACTIVE :
+ 						    MEMCOMP_RECLAIM_DIRECT,
+ 			      sc->target_mem_cgroup,
+ 			      sc->priority < DEF_PRIORITY - 2,
+@@ -2568,6 +2582,7 @@ memcomp_try:
+ 				}
+ 				memcomp_source = current_is_kswapd() ?
+ 					MEMCOMP_RECLAIM_KSWAPD :
++					sc->proactive ? MEMCOMP_RECLAIM_PROACTIVE :
+ 					MEMCOMP_RECLAIM_DIRECT;
+ 				if (!memcomp_precheck_fresh_ctx(folio, nr_pages,
+ 									memcomp_source))
+@@ -3045,12 +3060,26 @@ keep:
+ 	}
+ 	/* 'folio_list' is always empty here */
+ #ifdef CONFIG_MEMCOMP
+-	if (mc_deferred->persistent)
++	if (mc_deferred->persistent) {
+ 		memcomp_submit_full(mc_deferred);
+-	else
++		/*
++		 * A persistent batch is still only a reservation until its
++		 * payload is published. Once completed plus queued pages cover
++		 * this reclaim request, harvest it here so the outer vmscan loop
++		 * sees the real reclaimed count and stops at the target.
++		 */
++		if (mc_deferred->nr_reclaimed +
++		    mc_deferred->fill.nr_pages +
++		    mc_deferred->busy.nr_pages >= sc->nr_to_reclaim) {
++			memcomp_finish_deferred(mc_deferred);
++			mc_deferred->persistent = false;
++		}
++	} else
+ 		memcomp_finish_deferred(mc_deferred);
+-	nr_reclaimed += mc_deferred->nr_reclaimed;
+-	mc_deferred->nr_reclaimed = 0;
++	if (!mc_deferred->persistent) {
++		nr_reclaimed += mc_deferred->nr_reclaimed;
++		mc_deferred->nr_reclaimed = 0;
++	}
+ 	memcomp_deferred_drain(mc_deferred, &free_folios, &ret_folios,
+ 			       stat);
+ #endif
+@@ -8670,6 +8699,10 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ {
+ 	unsigned long nr_reclaimed;
+ 	unsigned int noreclaim_flag;
++#ifdef CONFIG_MEMCOMP
++	struct memcomp_deferred mc_deferred;
++	bool mc_proactive = false;
++#endif
+ 	struct scan_control sc = {
+ 		.nr_to_reclaim = max(nr_pages, SWAP_CLUSTER_MAX),
+ 		.gfp_mask = (current_gfp_context(gfp_mask) & GFP_RECLAIM_MASK) |
+@@ -8696,12 +8729,38 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ 	}
+ #endif
+ 
++#ifdef CONFIG_MEMCOMP
++	/*
++	 * Proactive reclaim runs in user context, but it is background work in
++	 * nature: its folios are cold and it must return only once they have
++	 * been stored.  Keep one deferred fill/busy pair across the whole
++	 * try_to_free_pages() attempt so the worker can compress one batch
++	 * while this thread scans and unmaps the next.  The final flush below
++	 * waits for every batch, preserving memory.reclaim completion
++	 * semantics.  Ordinary memcg reclaim keeps its per-scan behaviour.
++	 */
++	if (sc.proactive && READ_ONCE(memcomp_async_proactive)) {
++		memcomp_deferred_init(&mc_deferred);
++		memcomp_deferred_bind(&mc_deferred, MEMCOMP_RECLAIM_PROACTIVE,
++				      memcg, false, true);
++		sc.memcomp = &mc_deferred;
++		mc_proactive = true;
++	}
++#endif
++
+ 	set_task_reclaim_state(current, &sc.reclaim_state);
+ 	trace_mm_vmscan_memcg_reclaim_begin(0, sc.gfp_mask);
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 
+ 	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
+ 
++#ifdef CONFIG_MEMCOMP
++	if (mc_proactive) {
++		memcomp_flush_deferred(&mc_deferred, &sc);
++		nr_reclaimed = sc.nr_reclaimed;
++	}
++#endif
++
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+ 	trace_mm_vmscan_memcg_reclaim_end(nr_reclaimed);
+ 	set_task_reclaim_state(current, NULL);
