@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 移植讨论
+    url: https://github.com/ltcdz5/memcomp/discussions
+    about: 讨论 Linux 6.1 API、补丁应用和测试方法
+  - name: 上游 memcomp
+    url: https://github.com/nakixii/memcomp
+    about: 上游设计、白皮书和 Linux 6.12 实现

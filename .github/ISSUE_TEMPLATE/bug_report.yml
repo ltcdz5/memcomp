@@ -1,0 +1,45 @@
+name: Bug 报告
+description: 报告补丁应用、编译、启动或 memcomp 运行问题
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先搜索已有 Issue。不要粘贴设备标识、密钥或未经脱敏的日志。
+  - type: input
+    id: baseline
+    attributes:
+      label: 内核基线
+      description: Linux 版本、厂商树、分支和补丁序列
+      placeholder: Linux 6.1.157 / SM8650 / 0002-0006
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题描述
+      description: 发生了什么，预期是什么
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 给出最短可重复步骤和完整命令
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 只粘贴脱敏后的相关片段
+      render: shell
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 Issue，并确认不是重复问题
+          required: true
+        - label: 我已删除日志中的敏感信息
+          required: true

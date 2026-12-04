@@ -1,0 +1,10 @@
+# 许可证说明
+
+本仓库的代码主体按 GNU General Public License version 2 提供，根目录完整文本见
+`LICENSE`。每个源文件的 SPDX 头是具体依据。
+
+白皮书、中文文章、评测表和图表按 `GPL-2.0-only OR CC-BY-4.0` 提供，
+Creative Commons 文本见 `LICENSES/CC-BY-4.0`。
+
+补丁中的 Linux、厂商内核和第三方代码继续适用其原始许可证。移植补丁只描述
+源码差异，不包含内核成品、厂商模块、签名材料或设备备份。
