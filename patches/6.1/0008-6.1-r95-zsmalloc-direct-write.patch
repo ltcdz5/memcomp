@@ -1,0 +1,140 @@
+--- a/mm/zsmalloc.c
++++ b/mm/zsmalloc.c
+@@ -1323,6 +1323,68 @@
+ EXPORT_SYMBOL_GPL(zs_unmap_object);
+ 
+ /**
++ * zs_obj_write - write data directly into an allocated object
++ * @pool: pool the object belongs to
++ * @handle: handle returned by zs_malloc()
++ * @handle_mem: source buffer
++ * @mem_len: number of bytes to write
++ *
++ * This avoids the per-CPU mapping buffer used by zs_map_object() for
++ * objects that span two pages. The caller must have exclusive access
++ * to the object for the duration of the call.
++ */
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len)
++{
++	struct zspage *zspage;
++	struct page *page;
++	unsigned long obj, off;
++	unsigned int obj_idx;
++	struct size_class *class;
++	void *dst;
++	size_t first;
++
++	spin_lock(&pool->lock);
++	obj = handle_to_obj(handle);
++	obj_to_location(obj, &page, &obj_idx);
++	zspage = get_zspage(page);
++
++	migrate_read_lock(zspage);
++	spin_unlock(&pool->lock);
++
++	class = zspage_class(pool, zspage);
++	off = (class->size * obj_idx) & ~PAGE_MASK;
++
++	if (ZsHugePage(zspage) || off + class->size <= PAGE_SIZE) {
++		if (!ZsHugePage(zspage))
++			off += ZS_HANDLE_SIZE;
++		dst = kmap_local_page(page);
++		memcpy(dst + off, handle_mem, mem_len);
++		kunmap_local(dst);
++		goto out;
++	}
++
++	off += ZS_HANDLE_SIZE;
++	first = min_t(size_t, mem_len, PAGE_SIZE - off);
++
++	dst = kmap_local_page(page);
++	memcpy(dst + off, handle_mem, first);
++	kunmap_local(dst);
++
++	if (first == mem_len)
++		goto out;
++
++	page = get_next_page(page);
++	BUG_ON(!page);
++	dst = kmap_local_page(page);
++	memcpy(dst, handle_mem + first, mem_len - first);
++	kunmap_local(dst);
++
++out:
++	migrate_read_unlock(zspage);
++}
++
++/**
+  * zs_huge_class_size() - Returns the size (in bytes) of the first huge
+  *                        zsmalloc &size_class.
+  * @pool: zsmalloc pool to use
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -3266,7 +3266,6 @@
+ 					  struct memcomp_store_ctx *store)
+ {
+ 	struct zs_pool *pool = memcomp_pools[pool_idx];
+-	void *dst;
+ 	int ret;
+ 
+ 	ret = memcomp_payload_zs_malloc(pool, src_len, handle, allow_slow,
+@@ -3274,17 +3273,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	dst = zs_map_object(pool, *handle, ZS_MM_WO);
+-	if (!dst) {
+-		zs_free(pool, *handle);
+-#ifdef CONFIG_MEMCOMP_KUNIT_TEST
+-		memcomp_kunit_async_free(pool, *handle);
+-#endif
+-		return -EIO;
+-	}
+-
+-	memcpy(dst, src, src_len);
+-	zs_unmap_object(pool, *handle);
++	zs_obj_write(pool, *handle, src, src_len);
+ 
+ 	*length = src_len;
+ 	return 0;
+@@ -3439,7 +3428,6 @@
+ 	u64 timing_start;
+ 	u8 target;
+ 	bool allow_slow;
+-	void *dst;
+ 	int ret;
+ 
+ 	lockdep_assert_held(&ctx->lock);
+@@ -3580,18 +3568,7 @@
+ 		return ret;
+ 	}
+ 
+-	dst = zs_map_object(pool, *handle, ZS_MM_WO);
+-	if (!dst) {
+-		zs_free(pool, *handle);
+-#ifdef CONFIG_MEMCOMP_KUNIT_TEST
+-		memcomp_kunit_async_free(pool, *handle);
+-#endif
+-		memcomp_ctx_timing_phase_end(timing, timing_start,
+-					     &timing->timing_zs_ns);
+-		return -EIO;
+-	}
+-	memcpy(dst, compressed, dst_len);
+-	zs_unmap_object(pool, *handle);
++	zs_obj_write(pool, *handle, compressed, dst_len);
+ #ifdef CONFIG_MEMCOMP_KUNIT_TEST
+ 	/* Observe the supplied bytes only after the real object copy. */
+ 	if (precomp && compressed == precomp->buf && dst_len == precomp->len)
+--- a/include/linux/zsmalloc.h
++++ b/include/linux/zsmalloc.h
+@@ -57,6 +57,9 @@
+ 
+ void zs_pool_stats(struct zs_pool *pool, struct zs_pool_stats *stats);
+ 
++void zs_obj_write(struct zs_pool *pool, unsigned long handle,
++		  const void *handle_mem, size_t mem_len);
++
+ #ifdef CONFIG_CONT_PTE_HUGEPAGE_64K_ZRAM
+ int __init thp_zs_init(void);
+ void __exit thp_zs_exit(void);
