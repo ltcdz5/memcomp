@@ -1,5 +1,7 @@
 # memcomp 移植到 Linux 6.1.157（SM8650）
 
+当前 batch8 的应用顺序及复核结果见[补丁说明](patches/6.1/README.md)。下文保留 #95 及以前的移植与测试记录，文中的旧补丁编号对应[历史快照](https://github.com/ltcdz5/memcomp/tree/5e3c8c5/patches/6.1)。
+
 **状态（2026-12-07）：P1–P5 已完成，并已把 #70、#73、#78、#79、#90、#91、#92、#95 的源码增量同步到 Pulse2 #95；#95 的 AutoFDO 构建已在真我 GT5 Pro（RMX3888，ColorOS 17）真机 `boot_a` 启动通过。** 128 MiB 匿名数据压出、完整回读和稀疏回读校验通过。这是移植验收，不是长期稳定性或功耗结论。源码补丁、基线和测试方法见 [补丁说明](patches/6.1/README.md)。
 
 本次同步的增量是 `patches/6.1/0007-6.1-r91-delta.patch` 和 `patches/6.1/0008-6.1-r95-zsmalloc-direct-write.patch`。`0007` 从 #90 发布源码（已含 `0006`）到 #91，覆盖 `memory.reclaim` 主动回收复用持久批次与混合异步、目标收割、`async_proactive` sysfs 开关，以及 `READ_ONCE`/`WRITE_ONCE` 并发修复。`0008` 从 #91 到 #95，只增加 zsmalloc 跨页对象的 `zs_obj_write()` 直接写入路径；#93 的 freelist/object-copy kmap 迁移经独立验证没有稳定收益，本分支不采用。`0006` 保留为 #69→#90 的历史增量；#90 仍是本分支的稳定历史对照。`#95` 的 ThinLTO 与 ThinLTO + AutoFDO 只是编译方式不同，不改变本补丁序列。配套用户态模块 `Pulse Kernel Addon v1.7.0` 在 `ltcdz5/gt5pro-pulse-kernel` 的 #95 Release，不放进本 memcomp 源码 fork。

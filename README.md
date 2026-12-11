@@ -1,4 +1,15 @@
-> **Downstream 6.1 port:** this branch tracks the Linux 6.1.157 / SM8650 port used by Pulse2 through #95. Start with [PORTING-6.1.md](PORTING-6.1.md) and [patches/6.1/README.md](patches/6.1/README.md). The upstream Linux 6.12 RFC README follows.
+## Pulse2 6.1.157 / SM8650 移植
+
+当前系列对应 #95 batch8。逐页同步用于日常，8 页同步批量可手动切换。软件 workqueue 异步已基本放弃，仅保留兼容和实验入口。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
+
+| 历史提交 | 用途 |
+|---|---|
+| [`a92f8b8`](https://github.com/ltcdz5/memcomp/commit/a92f8b8) | #69 紧急回收走同步的实验记录 |
+| [`0d81df8`](https://github.com/ltcdz5/memcomp/commit/0d81df8) | #90 持久异步批次、提前归还和部分收割的实验记录 |
+| [`476fe17`](https://github.com/ltcdz5/memcomp/commit/476fe17) | #91 主动回收复用异步执行的实验记录 |
+| [`5e3c8c5`](https://github.com/ltcdz5/memcomp/commit/5e3c8c5) | #95 历史对照，zsmalloc 直写继续保留在当前补丁中 |
+
+以下为上游 Linux 6.12 RFC 的说明。
 
 # memcomp
 
