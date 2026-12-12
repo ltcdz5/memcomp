@@ -23,4 +23,4 @@ done
 
 `PORT_PATCHES` 指向本目录，在内核 `common` 根目录执行。详细的前置依赖（包括 Zstd 接口）和历史基线说明见[原序列说明](https://github.com/ltcdz5/memcomp/blob/5e3c8c5/patches/6.1/README.md)。厂商源码版本相同也可能含有不同的钩子和补丁。
 
-本次在 #95 源码上逆向重建前像，再正向应用四个补丁。涉及的 140 个路径内容均与 batch8 发布源码逐字节一致。8 页由发布 boot 的 `memcomp.sync_batch_pages=8` 指定。原生回收控制器由 `CONFIG_MEMCOMP_PROACTIVE_CONTROLLER` 单独控制。构建及运行验证范围见[发布验证](https://github.com/ltcdz5/gt5pro-pulse-kernel/blob/main/VERIFY-pulse2-r95-batch8.md)。
+本次在 #95 源码上逆向重建前像，再正向应用四个补丁。涉及的 140 个路径内容均与 batch8 发布源码逐字节一致。发布 boot 的 `memcomp.sync_batch_pages=8` 只指定批次上限，不会自动开启批量；只有手动设置 `exec_mode=batch` 才进入同步批量。原生回收控制器由 `CONFIG_MEMCOMP_PROACTIVE_CONTROLLER` 单独控制。构建及运行验证范围见[发布验证](https://github.com/ltcdz5/gt5pro-pulse-kernel/blob/main/VERIFY-pulse2-r95-batch8.md)。

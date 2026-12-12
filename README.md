@@ -1,6 +1,6 @@
 ## Pulse2 6.1.157 / SM8650 移植
 
-当前公开移植基线对应 Pulse2 #95 Batch8。默认逐页同步，8 页同步批量可手动切换；软件 workqueue 异步不是推荐的日常执行方式。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
+当前公开移植基线是 Pulse2 #95 Batch8 实验性 Pre-release。默认逐页同步，8 页同步批量可手动切换；软件 workqueue 异步默认关闭，仅保留兼容/实验入口。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
 
 ### Android 6.1 移植状态
 
@@ -8,14 +8,14 @@
 
 R2-A/R2-B 是后续独立实验树，不属于本目录的四补丁序列。R2-B 已完成 AFDO 构建、KUnit（460 通过、0 失败、17 跳过）和 QEMU 回归，删除 Memcomp 软件 workqueue、异步池、异步 KUnit 及不可达硬件 acomp 路径；它只移除了 Memcomp 对 `CRYPTO_ACOMP2` 的直接 `select`，最终 `CONFIG_CRYPTO_ACOMP2=y` 仍由 `CRYPTO_MANAGER2` 保留，不等于移除整个 acomp 子系统。R3 静态审计未发现 MGLRU 冷热选择、压缩准入、zsmalloc drain/defrag 或普通 swap fallback 的明确正确性问题，暂不增加策略层。
 
-R2-B/R3 尚未合并进公开补丁，也未作为手机发布实现；其离线结果不能当作手机吞吐、功耗或帧时间结论。
+R2-B 尚未进入公开补丁，也未作为手机发布实现；R3 是静态审计结论，不涉及补丁合并。两者的离线结果不能当作手机吞吐、功耗或帧时间结论。
 
 | 历史提交 | 用途 |
 |---|---|
 | [`a92f8b8`](https://github.com/ltcdz5/memcomp/commit/a92f8b8) | #69 紧急回收走同步的实验记录 |
 | [`0d81df8`](https://github.com/ltcdz5/memcomp/commit/0d81df8) | #90 持久异步批次、提前归还和部分收割的实验记录 |
 | [`476fe17`](https://github.com/ltcdz5/memcomp/commit/476fe17) | #91 主动回收复用异步执行的实验记录 |
-| [`5e3c8c5`](https://github.com/ltcdz5/memcomp/commit/5e3c8c5) | #95 历史对照，zsmalloc 直写继续保留在当前补丁中 |
+| [`5e3c8c5`](https://github.com/ltcdz5/memcomp/commit/5e3c8c5) | #95 旧源码快照，zsmalloc 直写继续保留在当前补丁中 |
 
 以下为上游 Linux 6.12 RFC 的说明。
 

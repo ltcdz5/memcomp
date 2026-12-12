@@ -1,6 +1,6 @@
 # memcomp 移植到 Linux 6.1.157（SM8650）
 
-**当前移植基线：[Pulse2 #95 Batch8 实验版](https://github.com/ltcdz5/gt5pro-pulse-kernel/releases/tag/pulse2-r95-batch8)。** 下文保留早期移植记录，旧补丁编号对应[历史快照](https://github.com/ltcdz5/memcomp/tree/5e3c8c5/patches/6.1)。
+**当前公开移植基线是 [Pulse2 #95 Batch8 实验性 Pre-release](https://github.com/ltcdz5/gt5pro-pulse-kernel/releases/tag/pulse2-r95-batch8)。** 下文保留早期移植记录，旧补丁编号对应[历史快照](https://github.com/ltcdz5/memcomp/tree/5e3c8c5/patches/6.1)。
 
 当前源码按[补丁说明](patches/6.1/README.md)中的四个补丁从匹配的厂商基线重建。`0005-6.1-batch8-execution.patch` 已包含 zsmalloc 直写、同步执行路径、原生主动回收控制器及相关修复；不要再把历史 #90/#91/#95 增量重复套用。`#95` 的 ThinLTO 与 ThinLTO + AutoFDO 只是编译方式不同，不改变本补丁序列。配套用户态模块不放进本 memcomp 源码 fork。
 
