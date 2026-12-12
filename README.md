@@ -1,6 +1,14 @@
 ## Pulse2 6.1.157 / SM8650 移植
 
-当前系列对应 #95 batch8。逐页同步用于日常，8 页同步批量可手动切换。软件 workqueue 异步已基本放弃，仅保留兼容和实验入口。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
+当前公开移植基线对应 Pulse2 #95 Batch8。默认逐页同步，8 页同步批量可手动切换；软件 workqueue 异步不是推荐的日常执行方式。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
+
+### Android 6.1 移植状态
+
+`patches/6.1/` 面向匹配的 OnePlusOSS Nord 5 / SM8650 Linux 6.1.157 厂商基线，依次应用特殊 swap entry、Memcomp 核心、6.1 KUnit 兼容层和 Batch8 执行改动。当前公开补丁仍保留旧软件异步兼容代码，不能表述为已经完成异步代码删除。
+
+R2-A/R2-B 是后续独立实验树，不属于本目录的四补丁序列。R2-B 已完成 AFDO 构建、KUnit（460 通过、0 失败、17 跳过）和 QEMU 回归，删除 Memcomp 软件 workqueue、异步池、异步 KUnit 及不可达硬件 acomp 路径；它只移除了 Memcomp 对 `CRYPTO_ACOMP2` 的直接 `select`，最终 `CONFIG_CRYPTO_ACOMP2=y` 仍由 `CRYPTO_MANAGER2` 保留，不等于移除整个 acomp 子系统。R3 静态审计未发现 MGLRU 冷热选择、压缩准入、zsmalloc drain/defrag 或普通 swap fallback 的明确正确性问题，暂不增加策略层。
+
+R2-B/R3 尚未合并进公开补丁，也未作为手机发布实现；其离线结果不能当作手机吞吐、功耗或帧时间结论。
 
 | 历史提交 | 用途 |
 |---|---|

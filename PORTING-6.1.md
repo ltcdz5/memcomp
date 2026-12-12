@@ -1,10 +1,19 @@
 # memcomp 移植到 Linux 6.1.157（SM8650）
 
-当前 batch8 的应用顺序及复核结果见[补丁说明](patches/6.1/README.md)。下文保留 #95 及以前的移植与测试记录，文中的旧补丁编号对应[历史快照](https://github.com/ltcdz5/memcomp/tree/5e3c8c5/patches/6.1)。
+**当前移植基线：[Pulse2 #95 Batch8 实验版](https://github.com/ltcdz5/gt5pro-pulse-kernel/releases/tag/pulse2-r95-batch8)。** 下文保留早期移植记录，旧补丁编号对应[历史快照](https://github.com/ltcdz5/memcomp/tree/5e3c8c5/patches/6.1)。
 
-**状态（2026-12-07）：P1–P5 已完成，并已把 #70、#73、#78、#79、#90、#91、#92、#95 的源码增量同步到 Pulse2 #95；#95 的 AutoFDO 构建已在真我 GT5 Pro（RMX3888，ColorOS 17）真机 `boot_a` 启动通过。** 128 MiB 匿名数据压出、完整回读和稀疏回读校验通过。这是移植验收，不是长期稳定性或功耗结论。源码补丁、基线和测试方法见 [补丁说明](patches/6.1/README.md)。
+当前源码按[补丁说明](patches/6.1/README.md)中的四个补丁从匹配的厂商基线重建。`0005-6.1-batch8-execution.patch` 已包含 zsmalloc 直写、同步执行路径、原生主动回收控制器及相关修复；不要再把历史 #90/#91/#95 增量重复套用。`#95` 的 ThinLTO 与 ThinLTO + AutoFDO 只是编译方式不同，不改变本补丁序列。配套用户态模块不放进本 memcomp 源码 fork。
 
-本次同步的增量是 `patches/6.1/0007-6.1-r91-delta.patch` 和 `patches/6.1/0008-6.1-r95-zsmalloc-direct-write.patch`。`0007` 从 #90 发布源码（已含 `0006`）到 #91，覆盖 `memory.reclaim` 主动回收复用持久批次与混合异步、目标收割、`async_proactive` sysfs 开关，以及 `READ_ONCE`/`WRITE_ONCE` 并发修复。`0008` 从 #91 到 #95，只增加 zsmalloc 跨页对象的 `zs_obj_write()` 直接写入路径；#93 的 freelist/object-copy kmap 迁移经独立验证没有稳定收益，本分支不采用。`0006` 保留为 #69→#90 的历史增量；#90 仍是本分支的稳定历史对照。`#95` 的 ThinLTO 与 ThinLTO + AutoFDO 只是编译方式不同，不改变本补丁序列。配套用户态模块 `Pulse Kernel Addon v1.7.0` 在 `ltcdz5/gt5pro-pulse-kernel` 的 #95 Release，不放进本 memcomp 源码 fork。
+## batch8 / R2 / R3 进度
+
+- **执行方式与批次深度。** 默认逐页同步（`exec_mode=page`）。两个发布 boot 的 `memcomp.sync_batch_pages=8` 只指定批次上限，不会开启批量。推荐在 Addon 中手动切换到同步批量（`exec_mode=batch`）试用。一个批次共享一个回收上下文，先解除映射，再由请求线程压缩并存入内存；不足 8 页的尾批也要处理。
+- **软件异步（当前 port）。** 本分支的 batch8 补丁仍保留软件 workqueue 异步的旧配置兼容和实验入口，默认关闭。当前逐页与同步批量路径都不依赖异步池、worker 或 `fill/busy` 生命周期；不要把旧 #90/#91 的混合异步实验数据当作当前推荐策略。
+- **R2-A（独立实验）。** R2-A 验证了删除软件 workqueue 后的逐页/同步批量路径，已完成构建和 QEMU 功能验证。它仍是独立实验树，不是本分支的发布实现。
+- **R2-B（独立实验，下一步候选）。** R2-B 已完成构建、QEMU 和 KUnit：460 通过、0 失败、17 跳过。它删除软件 workqueue 异步、异步 KUnit 和不可达的硬件 acomp 池；兼容节点表现为 `async_enabled=unavailable`、写 1 返回 `EOPNOTSUPP`、`async_proactive` 固定 0、`exec_mode=async` 返回 `EOPNOTSUPP`。R2-B 尚未进入本 port 补丁，不能写成已发布实现。
+- **R2-B 的 acomp 边界。** R2-B 只移除 `mm/Kconfig` 里 Memcomp 对 `CRYPTO_ACOMP2` 的直接 `select`；最终配置仍由 `CRYPTO_MANAGER2` 保留 `CONFIG_CRYPTO_ACOMP2=y`。因此不能声称 R2-B 移除了整个 acomp 子系统，也不能把离线结果写成手机性能结论。
+- **R3 静态审计。** 已复核 MGLRU/传统 vmscan 的冷热选择边界、压缩准入与净收益、zsmalloc drain/defrag、逐页/批量公共路径、CPU/PSI 预算及普通 swap fallback。未发现需要新增第二套冷热策略、额外水位或状态机的明确依据；当前不改生产回收路径。
+- **状态与生命周期。** batch8 的同步批次和异步 `fill/busy` 状态共用联合体，目标构建中每次扫描的 `memcomp_deferred` 从 384 B 缩至 344 B；R2-B 实验树进一步缩减到 208 B。`ctxfix` 在提前归还共享上下文前先处理已解除映射的待存储页，避免它们滞留在 PENDING 状态。`PGSTEAL` 补记只针对常规扫描记账后才完成回收的页，区分 direct/kswapd 和匿名页/文件页。
+- **验证范围。** batch8 的 AutoFDO 版完成真机 5 GiB 回收和并发读测试，8 页批量的后台回收 CPU 成本下降；PSI 和慢读率尚未观察到稳定的改善或退化。非 AutoFDO 版完成离线启动、批次深度和完整性验证。R2-B 目前只有离线构建、QEMU 和 KUnit 结论，长期帧时间、功耗、温升与保活仍待测量。详见[发布验证](https://github.com/ltcdz5/gt5pro-pulse-kernel/blob/pulse2-r95-batch8/VERIFY-pulse2-r95-batch8.md)。
 
 ## 6.1 与 6.12 RFC 的差异
 
@@ -13,9 +22,9 @@
 | 路径 | 6.1 移植处理 |
 | --- | --- |
 | folio 与 THP | 6.1 没有具名的 `folio->swap`，通过兼容层使用 private 存储，区分普通 swapcache 与 memcomp reservation。按基页及传统 PMD THP 的约束接线，不照搬 6.12 的 mTHP 和批量 unmap/回读后拆分路径；拒绝拆分已预留的匿名 folio，避免 token span 与页数不一致。shmem 的 memcomp store 只收 order-0。 |
-| 回收与 PTE | `shrink_folio_list()` 按 6.1 流程重写接线，保留厂商钩子；无 `__GFP_IO` 的回收不进入压缩路径。`memory.c` 的 zap 按单 PTE 推进，逐条释放 token 引用与更新 RSS；fork、fault、shmem、swapoff 等路径按 6.1 接口处理特殊条目。#91 让 `memory.reclaim` 的 `PROACTIVE` 来源复用持久批次和异步压缩，并在 `async_proactive=0` 时保持原有同步行为。 |
+| 回收与 PTE | `shrink_folio_list()` 按 6.1 流程重写接线，保留厂商钩子；无 `__GFP_IO` 的回收不进入压缩路径。`memory.c` 的 zap 按单 PTE 推进，逐条释放 token 引用与更新 RSS；fork、fault、shmem、swapoff 等路径按 6.1 接口处理特殊条目。历史 #91 曾让 `memory.reclaim` 的 `PROACTIVE` 来源复用持久批次和异步压缩；batch8 当前推荐路径是同步执行，`async_proactive` 只保留旧配置兼容/实验入口，不再作为当前推荐控制方式。 |
 | API | `compat_6_1.h` 适配 PTE 安装、rmap、MMU cache、shrinker 和 memcg 等接口；不能把 `set_ptes()`、`swap_pte_batch()` 或 6.12 的动态 shrinker 调用原样带入。 |
-| 压缩 | `zstd` 默认，`ZRAM=n`、`ZSWAP=n`。此树没有可用的 Zstd 异步 `acomp` 驱动；软件异步由私有 workqueue 调用同步 `crypto_comp`，并隔离各批次的压缩上下文。普通后台 `kswapd` 保留异步资格；`sc->priority < DEF_PRIORITY - 2` 的门控保留。`#79` 增加 `memcomp.async_urgent=1`，允许紧急 `kswapd` 也走异步；`#90` 默认开启。`#78/#90` 使用跨 `shrink_folio_list()` 调用的持久批次、提交前提前归还和部分收割。direct reclaim 和 `MADV_PAGEOUT` 仍同步；缺页解压不随门控改变。 |
+| 压缩 | `zstd` 默认，`ZRAM=n`、`ZSWAP=n`。batch8 默认逐页同步，可手动启用 8 页同步批量；同步批量在请求线程内完成，不申请软件 workqueue worker、异步池或 `fill/busy` 双缓冲。本 port 的 batch8 补丁仍保留软件异步的兼容/实验入口；R2-B 实验树已删除软件 workqueue 异步、异步 KUnit 和不可达硬件 acomp 池，但尚未进入本 port 补丁。R2-B 只移除 `mm/Kconfig` 里 Memcomp 对 `CRYPTO_ACOMP2` 的直接 `select`，最终 `CONFIG_CRYPTO_ACOMP2=y` 仍由 `CRYPTO_MANAGER2` 保留，不等于移除整个 acomp 子系统。direct reclaim 和 `MADV_PAGEOUT` 仍同步，缺页解压不随执行模式改变。旧 #78/#90 的持久批次、提前归还、部分收割及 #91 主动回收异步属于历史实验背景。 |
 
 ## 早期故障与 kABI
 
@@ -35,6 +44,6 @@
 
 ## 配套模块与下一阶段
 
-主动回收控制器现在位于 `ltcdz5/gt5pro-pulse-kernel` 的 `addon-v1.7.0/`，通过 cgroup v2 `memory.reclaim` 实现，并在 #91 内核下自动复用 memcomp 异步批次；不修改本源码 fork 的 memcomp 核心。它已经在 #91 真机启用，但高压收益、长期功耗、保活和帧时间仍未验证。
+Pulse Kernel Addon 1.9.3 可选「内核控制」或「模块控制」。前者由 `0005` 中的内核控制器发起回收，需启用 `CONFIG_MEMCOMP_PROACTIVE_CONTROLLER`；后者由模块守护进程写入 cgroup v2 的 `memory.reclaim`。`proactive_owner` 指定谁发起回收，`exec_mode` 指定如何执行压缩。选择模块控制不等于开启软件异步。
 
-下一步以 #91 为当前基线、#90 为稳定历史对照，在独立实验里验证主动回收和前后台协同，并对前台切换时的回收让步、压缩预算和直接回读延迟作联合测量。用固定工作集与反向顺序 A/B 分开比较后台留存、前台切换 P99/P99.9、回收进度、CPU 时间、真机功耗和温度；同时检查 LMKD 行为、逐页数据完整性和 kABI。达标后再考虑调整默认策略。
+下一步以 batch8/#95 为当前 port 基线、#90/#91 为异步历史对照，在独立实验里验证逐页与 8 页同步批量的前后台协同，并对前台切换时的回收让步、压缩预算和直接回读延迟作联合测量。用固定工作集与反向顺序 A/B 分开比较后台留存、前台切换 P99/P99.9、回收进度、CPU 时间、真机功耗和温度；同时检查 LMKD 行为、逐页数据完整性和 kABI。R2-B 是下一步候选，尚未进入 port 补丁、尚未发布；不要把 R2-B 的离线结果提升为手机性能或发布结论。
