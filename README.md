@@ -1,23 +1,47 @@
 ## Pulse2 6.1.157 / SM8650 移植
 
-当前公开移植基线是 Pulse2 #95 Batch8 实验性 Pre-release。默认逐页同步，8 页同步批量可手动切换；软件 workqueue 异步默认关闭，仅保留兼容/实验入口。新移植按[四个补丁的顺序](patches/6.1/README.md)应用。
+本仓库 `port/6.1-sm8650` 分支已同步至 **Pulse Stable 1215** 最终公开实现，提供面向 OnePlusOSS / Oplus SM8650 Linux 6.1.157（OKI 6.1.157）厂商内核树的 Memcomp 6.1 移植补丁。
 
-### Android 6.1 移植状态
+> **移植范围与定位**：当前仅在该 OKI 6.1.157 / SM8650 厂商树上验证。补丁把 Oplus 专属 KMI 兼容层独立拆分为 `0006`，目的是降低 Memcomp 核心与厂商 KMI 的耦合、提高后续可移植性；这**不代表**已经验证其他厂商内核或原生 GKI 的兼容性，因此不应称为通用 Linux 6.1 移植。
 
-`patches/6.1/` 面向匹配的 OnePlusOSS Nord 5 / SM8650 Linux 6.1.157 厂商基线，依次应用特殊 swap entry、Memcomp 核心、6.1 KUnit 兼容层和 Batch8 执行改动。当前公开补丁仍保留旧软件异步兼容代码，不能表述为已经完成异步代码删除。
+Memcomp 原实现来自 [nakixii/memcomp](https://github.com/nakixii/memcomp)；本目录保留上游署名、GPL-2.0 许可和第三方贡献说明，不包含私有调度实现或设备专用二进制。
 
-R2-A/R2-B 是后续独立实验树，不属于本目录的四补丁序列。R2-B 已完成 AFDO 构建、KUnit（460 通过、0 失败、17 跳过）和 QEMU 回归，删除 Memcomp 软件 workqueue、异步池、异步 KUnit 及不可达硬件 acomp 路径；它只移除了 Memcomp 对 `CRYPTO_ACOMP2` 的直接 `select`，最终 `CONFIG_CRYPTO_ACOMP2=y` 仍由 `CRYPTO_MANAGER2` 保留，不等于移除整个 acomp 子系统。R3 静态审计未发现 MGLRU 冷热选择、压缩准入、zsmalloc drain/defrag 或普通 swap fallback 的明确正确性问题，暂不增加策略层。
+### 补丁结构（三层）
 
-R2-B 尚未进入公开补丁，也未作为手机发布实现；R3 是静态审计结论，不涉及补丁合并。两者的离线结果不能当作手机吞吐、功耗或帧时间结论。
+从匹配的 OKI 6.1.157 厂商 `kernel/common` 基线开始，按[补丁说明](patches/6.1/README.md)依次应用五个补丁：
+
+| 补丁 | 所属层 | 内容 |
+|---|---|---|
+| `0002-6.1-swap-entry-type.patch` | Memcomp 核心移植 | 特殊 swap entry 类型与编号 |
+| `0003-6.1-memcomp-port.patch` | Memcomp 核心移植 | Memcomp 核心与 6.1 内存管理路径适配 |
+| `0004-6.1-kunit-compat.patch` | Memcomp 核心移植 | 6.1 KUnit 兼容层 |
+| `0005-6.1-sync-batch-execution.patch` | 执行架构优化 | 同步批量执行、共享回收上下文、尾批/部分批、失败回滚、PGSTEAL 补记，以及软件异步路径移除 |
+| `0006-oplus-6.1-kmi-compat.patch` | Oplus 专属 KMI 兼容层 | 恢复 `scan_control` 128 B 布局、回收/MGLRU tracepoint、`isolate_folio` 与 `ufshcd_dealloc_host` 导出 |
+
+- **Memcomp 核心移植**负责压缩页条目、页表/rmap/回收/缺页/写回接线、zstd 编码器接口和 KUnit 支持，是 Memcomp 本身在 6.1 上的移植。
+- **执行架构优化**负责把旧执行模型收敛到逐页同步与 8 页同步批量：同步批量共享一个 reclaim context，覆盖尾批/部分批、失败回滚、入口切换和 PGSTEAL 补记；删除软件 workqueue 异步路径、异步 KUnit 和不可达硬件 acomp 池。`memcomp_deferred` 精简至 208 B。
+- **Oplus 专属 KMI 兼容层**只服务当前 OKI 6.1.157 厂商树的 vendor hooks 与模块 KMI，不是跨厂商通用层。迁移到其他厂商 6.1 内核或原生 GKI 时，不应原样套用该层；需要按目标内核的 KMI 与钩子重做或省略对应项。
+
+### 执行方式与验证边界
+
+默认执行方式为逐页同步（`exec_mode=page`），可在配套 Addon 中手动切换到 8 页同步批量（`exec_mode=batch`）。`memcomp.sync_batch_pages=8` 只指定批次上限，不会自动开启批量。原生主动回收控制器由 `CONFIG_MEMCOMP_PROACTIVE_CONTROLLER` 控制。兼容节点表现为 `async_enabled=unavailable`、`exec_mode=async` 返回 `EOPNOTSUPP`、`async_proactive` 固定 0。
+
+从干净 OKI 6.1.157 基线依次应用 `0002`–`0006` 后，Memcomp 相关源码与 Stable 1215 发布源码一致。本次离线验证包括 AFDO 与 ThinLTO 编译、KUnit（460 通过、0 失败、17 跳过）和 QEMU 功能回归（逐页同步、8 页批量、尾批、部分批、32 页回归、page↔batch 切换和回读校验）。
+
+本版本保留 ThinLTO、AutoFDO、CFI、SCS 等已有构建路线。对应内核与附加模块发布见 [`pulse-stable-1215`](https://github.com/ltcdz5/gt5pro-pulse-kernel/releases/tag/pulse-stable-1215)。离线构建、QEMU 与 KUnit 结果只用于功能验证，不代表其他厂商内核、原生 GKI 或手机长期性能结论。
+
+### 历史记录
 
 | 历史提交 | 用途 |
 |---|---|
 | [`a92f8b8`](https://github.com/ltcdz5/memcomp/commit/a92f8b8) | #69 紧急回收走同步的实验记录 |
 | [`0d81df8`](https://github.com/ltcdz5/memcomp/commit/0d81df8) | #90 持久异步批次、提前归还和部分收割的实验记录 |
 | [`476fe17`](https://github.com/ltcdz5/memcomp/commit/476fe17) | #91 主动回收复用异步执行的实验记录 |
-| [`5e3c8c5`](https://github.com/ltcdz5/memcomp/commit/5e3c8c5) | #95 旧源码快照，zsmalloc 直写继续保留在当前补丁中 |
+| [`5e3c8c5`](https://github.com/ltcdz5/memcomp/commit/5e3c8c5) | #95 旧源码快照；zsmalloc 直写保留在当前补丁中 |
 
-以下为上游 Linux 6.12 RFC 的说明。
+## 上游 Linux 6.12 RFC 说明
+
+以下内容来自上游 [nakixii/memcomp](https://github.com/nakixii/memcomp)。
 
 # memcomp
 

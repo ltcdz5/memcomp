@@ -1,0 +1,752 @@
+diff --git a/drivers/android/vendor_hooks.c b/drivers/android/vendor_hooks.c
+index 34db750..6b5a6ad 100755
+--- a/drivers/android/vendor_hooks.c
++++ b/drivers/android/vendor_hooks.c
+@@ -199,6 +199,15 @@ EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_cpufreq_transition);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freq_qos_add_request);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freq_qos_update_request);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_freq_qos_remove_request);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_kswapd_shrink_node);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_perform_reclaim);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_clear_reclaimed_folio);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_keep_reclaimed_folio);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_evict_folios_bypass);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_mglru_should_abort_scan_ex);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_lru_gen_add_folio_skip);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_lru_gen_del_folio_skip);
++EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_filemap_pages);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_set_balance_anon_file_reclaim);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_rvh_show_max_freq);
+ EXPORT_TRACEPOINT_SYMBOL_GPL(android_vh_dm_bufio_shrink_scan_bypass);
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index b4d96b6..e1c4c35 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -10354,15 +10354,20 @@ static void ufshcd_devres_release(void *host)
+ 	scsi_host_put(host);
+ }
+ 
++void ufshcd_dealloc_host(struct ufs_hba *hba)
++{
++}
++EXPORT_SYMBOL_GPL(ufshcd_dealloc_host);
++
+ /**
+  * ufshcd_alloc_host - allocate Host Bus Adapter (HBA)
+  * @dev: pointer to device handle
+  * @hba_handle: driver private handle
+  * Returns 0 on success, non-zero value on failure
+  *
+- * NOTE: There is no corresponding ufshcd_dealloc_host() because this function
+- * keeps track of its allocations using devres and deallocates everything on
+- * device removal automatically.
++ * NOTE: ufshcd_dealloc_host() is retained as an exported no-op because this
++ * function keeps track of its allocations using devres and deallocates
++ * everything on device removal automatically.
+  */
+ int ufshcd_alloc_host(struct device *dev, struct ufs_hba **hba_handle)
+ {
+diff --git a/include/linux/mm_inline.h b/include/linux/mm_inline.h
+index 119ba98..775d235 100644
+--- a/include/linux/mm_inline.h
++++ b/include/linux/mm_inline.h
+@@ -228,8 +228,12 @@ static inline bool lru_gen_add_folio(struct lruvec *lruvec, struct folio *folio,
+ 	int type = folio_is_file_lru(folio);
+ 	int zone = folio_zonenum(folio);
+ 	struct lru_gen_folio *lrugen = &lruvec->lrugen;
++	bool skip = false;
+ 
+ 	VM_WARN_ON_ONCE_FOLIO(gen != -1, folio);
++	trace_android_vh_lru_gen_add_folio_skip(lruvec, folio, &skip);
++	if (skip)
++		return true;
+ 
+ 	if (folio_test_unevictable(folio) || !lrugen->enabled)
+ 		return false;
+@@ -275,7 +279,11 @@ static inline bool lru_gen_del_folio(struct lruvec *lruvec, struct folio *folio,
+ {
+ 	unsigned long flags;
+ 	int gen = folio_lru_gen(folio);
++	bool skip = false;
+ 
++	trace_android_vh_lru_gen_del_folio_skip(lruvec, folio, &skip);
++	if (skip)
++		return true;
+ 	if (gen < 0)
+ 		return false;
+ 
+diff --git a/include/trace/hooks/mm.h b/include/trace/hooks/mm.h
+index 718a850..bc128ce 100755
+--- a/include/trace/hooks/mm.h
++++ b/include/trace/hooks/mm.h
+@@ -349,6 +349,15 @@ DECLARE_HOOK(android_vh_do_read_fault,
+ DECLARE_HOOK(android_vh_filemap_read,
+ 	TP_PROTO(struct file *file, loff_t pos, size_t size),
+ 	TP_ARGS(file, pos, size));
++struct lruvec;
++DECLARE_HOOK(android_vh_lru_gen_add_folio_skip,
++	TP_PROTO(struct lruvec *lruvec, struct folio *folio, bool *skip),
++	TP_ARGS(lruvec, folio, skip));
++DECLARE_HOOK(android_vh_lru_gen_del_folio_skip,
++	TP_PROTO(struct lruvec *lruvec, struct folio *folio, bool *skip),
++	TP_ARGS(lruvec, folio, skip));
++DECLARE_HOOK(android_vh_filemap_pages,
++	TP_PROTO(struct folio *folio), TP_ARGS(folio));
+ DECLARE_HOOK(android_vh_filemap_map_pages,
+ 	TP_PROTO(struct file *file, pgoff_t first_pgoff,
+ 		pgoff_t last_pgoff, vm_fault_t ret),
+diff --git a/include/trace/hooks/vmscan.h b/include/trace/hooks/vmscan.h
+index c6033dd..6ef9cf2 100755
+--- a/include/trace/hooks/vmscan.h
++++ b/include/trace/hooks/vmscan.h
+@@ -9,6 +9,22 @@
+ 
+ #include <trace/hooks/vendor_hooks.h>
+ 
++struct folio;
++DECLARE_RESTRICTED_HOOK(android_rvh_kswapd_shrink_node,
++	TP_PROTO(unsigned long *nr_to_reclaim), TP_ARGS(nr_to_reclaim), 1);
++DECLARE_RESTRICTED_HOOK(android_rvh_perform_reclaim,
++	TP_PROTO(int order, gfp_t gfp_mask, nodemask_t *nodemask,
++		 unsigned long *progress, bool *skip),
++	TP_ARGS(order, gfp_mask, nodemask, progress, skip), 1);
++DECLARE_HOOK(android_vh_clear_reclaimed_folio,
++	TP_PROTO(struct folio *folio, bool reclaimed), TP_ARGS(folio, reclaimed));
++DECLARE_HOOK(android_vh_keep_reclaimed_folio,
++	TP_PROTO(struct folio *folio, int refcount, bool *keep),
++	TP_ARGS(folio, refcount, keep));
++DECLARE_HOOK(android_vh_evict_folios_bypass,
++	TP_PROTO(struct folio *folio, bool *bypass), TP_ARGS(folio, bypass));
++DECLARE_HOOK(android_vh_mglru_should_abort_scan_ex,
++	TP_PROTO(u64 *ext, bool *bypass), TP_ARGS(ext, bypass));
+ DECLARE_RESTRICTED_HOOK(android_rvh_set_balance_anon_file_reclaim,
+ 			TP_PROTO(bool *balance_anon_file_reclaim),
+ 			TP_ARGS(balance_anon_file_reclaim), 1);
+diff --git a/mm/filemap.c b/mm/filemap.c
+index b59b003..c7f03d1 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -3643,6 +3643,7 @@ vm_fault_t filemap_map_pages(struct vm_fault *vmf,
+ 		if (vmf->address == addr)
+ 			ret = VM_FAULT_NOPAGE;
+ 
++		trace_android_vh_filemap_pages(folio);
+ 		do_set_pte(vmf, page, addr);
+ 		/* no need to invalidate: a not-present page won't be cached */
+ 		update_mmu_cache(vma, addr, vmf->pte);
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 70acac2..d982c1d 100755
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -5389,7 +5389,8 @@ __perform_reclaim(gfp_t gfp_mask, unsigned int order,
+ 					const struct alloc_context *ac)
+ {
+ 	unsigned int noreclaim_flag;
+-	unsigned long progress;
++	unsigned long progress = 0;
++	bool skip = false;
+ 
+ 	cond_resched();
+ 
+@@ -5398,8 +5399,11 @@ __perform_reclaim(gfp_t gfp_mask, unsigned int order,
+ 	fs_reclaim_acquire(gfp_mask);
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 
+-	progress = try_to_free_pages(ac->zonelist, order, gfp_mask,
+-								ac->nodemask);
++	trace_android_rvh_perform_reclaim(order, gfp_mask, ac->nodemask,
++					  &progress, &skip);
++	if (!skip)
++		progress = try_to_free_pages(ac->zonelist, order, gfp_mask,
++					     ac->nodemask);
+ 
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+ 	fs_reclaim_release(gfp_mask);
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index d988563..1f27152 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -184,12 +184,14 @@ struct scan_control {
+ 
+ 	/* for recording the reclaimed slab by now */
+ 	struct reclaim_state reclaim_state;
+-#ifdef CONFIG_MEMCOMP
+-	struct memcomp_deferred *memcomp;
+-#endif
+ 	ANDROID_VENDOR_DATA(1);
+ };
+ 
++#if defined(CONFIG_ARM64) && defined(CONFIG_ANDROID_VENDOR_OEM_DATA) && defined(CONFIG_MEMCOMP) && defined(CONFIG_LRU_GEN)
++static_assert(sizeof(struct scan_control) == 128);
++static_assert(offsetof(struct scan_control, android_vendor_data1) == 120);
++#endif
++
+ #ifdef CONFIG_MEMCOMP
+ 
+ static bool memcomp_fresh_reservation(struct folio *folio)
+@@ -1418,6 +1420,7 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
+ {
+ 	int refcount;
+ 	void *shadow = NULL;
++	bool keep = false;
+ 
+ 	BUG_ON(!folio_test_locked(folio));
+ 	BUG_ON(mapping != folio_mapping(folio));
+@@ -1459,6 +1462,9 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
+ 		folio_ref_unfreeze(folio, refcount);
+ 		goto cannot_free;
+ 	}
++	trace_android_vh_keep_reclaimed_folio(folio, refcount, &keep);
++	if (keep)
++		goto cannot_free;
+ 
+ 	if (folio_test_swapcache(folio)) {
+ 		swp_entry_t swap = folio_swap_entry(folio);
+@@ -1509,6 +1515,7 @@ static int __remove_mapping(struct address_space *mapping, struct folio *folio,
+ 			free_folio(folio);
+ 	}
+ 
++	trace_android_vh_clear_reclaimed_folio(folio, reclaimed);
+ 	return 1;
+ 
+ cannot_free:
+@@ -2242,7 +2249,8 @@ static bool memcomp_defer(struct memcomp_deferred *d,
+ #endif
+ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 		struct pglist_data *pgdat, struct scan_control *sc,
+-		struct reclaim_stat *stat, bool ignore_references)
++		struct reclaim_stat *stat, bool ignore_references,
++		struct memcomp_deferred *mc_deferred)
+ {
+ 	LIST_HEAD(ret_folios);
+ 	LIST_HEAD(free_folios);
+@@ -2256,9 +2264,8 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ #endif
+ #ifdef CONFIG_MEMCOMP
+ 	struct memcomp_deferred local_deferred;
+-	struct memcomp_deferred *mc_deferred;
++	bool persistent = mc_deferred != NULL;
+ 
+-	mc_deferred = sc->memcomp;
+ 	if (!mc_deferred) {
+ 		memcomp_deferred_init(&local_deferred);
+ 		mc_deferred = &local_deferred;
+@@ -2269,7 +2276,7 @@ static unsigned int shrink_folio_list(struct list_head *folio_list,
+ 						    MEMCOMP_RECLAIM_DIRECT,
+ 			      sc->target_mem_cgroup,
+ 			      sc->priority < DEF_PRIORITY - 2,
+-			      sc->memcomp != NULL);
++			      persistent);
+ #endif
+ 
+ 	memset(stat, 0, sizeof(*stat));
+@@ -3141,7 +3148,7 @@ unsigned int reclaim_clean_pages_from_list(struct zone *zone,
+ 	 */
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 	nr_reclaimed = shrink_folio_list(&clean_folios, zone->zone_pgdat, &sc,
+-					&stat, true);
++					&stat, true, NULL);
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+ 
+ 	list_splice(&clean_folios, folio_list);
+@@ -3513,7 +3520,7 @@ static int current_may_throttle(void)
+  */
+ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 		struct lruvec *lruvec, struct scan_control *sc,
+-		enum lru_list lru)
++		enum lru_list lru, struct memcomp_deferred *batch)
+ {
+ 	LIST_HEAD(folio_list);
+ 	unsigned long nr_scanned;
+@@ -3568,7 +3575,7 @@ static unsigned long shrink_inactive_list(unsigned long nr_to_scan,
+ 	if (nr_taken == 0)
+ 		return 0;
+ 
+-	nr_reclaimed = shrink_folio_list(&folio_list, pgdat, sc, &stat, false);
++	nr_reclaimed = shrink_folio_list(&folio_list, pgdat, sc, &stat, false, batch);
+ 	trace_android_vh_handle_trylock_failed_folio(&folio_list);
+ 
+ 	spin_lock_irq(&lruvec->lru_lock);
+@@ -3804,7 +3811,7 @@ static unsigned int reclaim_folio_list(struct list_head *folio_list,
+ 		.no_demotion = 1,
+ 	};
+ 
+-	nr_reclaimed = shrink_folio_list(folio_list, pgdat, &sc, &dummy_stat, false);
++	nr_reclaimed = shrink_folio_list(folio_list, pgdat, &sc, &dummy_stat, false, NULL);
+ 	if (private) {
+ 		trace_android_rvh_reclaim_folio_list(folio_list, private);
+ 	} else {
+@@ -3858,7 +3865,8 @@ unsigned long reclaim_pages(struct list_head *folio_list)
+ EXPORT_SYMBOL_GPL(reclaim_pages);
+ 
+ static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
+-				 struct lruvec *lruvec, struct scan_control *sc)
++				 struct lruvec *lruvec, struct scan_control *sc,
++				 struct memcomp_deferred *batch)
+ {
+ 	if (is_active_lru(lru)) {
+ 		if (sc->may_deactivate & (1 << is_file_lru(lru)))
+@@ -3868,7 +3876,7 @@ static unsigned long shrink_list(enum lru_list lru, unsigned long nr_to_scan,
+ 		return 0;
+ 	}
+ 
+-	return shrink_inactive_list(nr_to_scan, lruvec, sc, lru);
++	return shrink_inactive_list(nr_to_scan, lruvec, sc, lru, batch);
+ }
+ 
+ /*
+@@ -6109,7 +6117,8 @@ static bool sort_folio(struct lruvec *lruvec, struct folio *folio, struct scan_c
+ 	return false;
+ }
+ 
+-static bool isolate_folio(struct lruvec *lruvec, struct folio *folio, struct scan_control *sc)
++bool isolate_folio(struct lruvec *lruvec, struct folio *folio, struct scan_control *sc);
++bool isolate_folio(struct lruvec *lruvec, struct folio *folio, struct scan_control *sc)
+ {
+ 	bool success;
+ 
+@@ -6142,6 +6151,7 @@ static bool isolate_folio(struct lruvec *lruvec, struct folio *folio, struct sca
+ 
+ 	return true;
+ }
++EXPORT_SYMBOL_GPL(isolate_folio);
+ 
+ static int scan_folios(struct lruvec *lruvec, struct scan_control *sc,
+ 		       int type, int tier, struct list_head *list)
+@@ -6311,7 +6321,8 @@ static int isolate_folios(struct lruvec *lruvec, struct scan_control *sc, int sw
+ 	return scanned;
+ }
+ 
+-static int evict_folios(struct lruvec *lruvec, struct scan_control *sc, int swappiness)
++static int evict_folios(struct lruvec *lruvec, struct scan_control *sc, int swappiness,
++			struct memcomp_deferred *batch)
+ {
+ 	int type;
+ 	int scanned;
+@@ -6341,15 +6352,20 @@ static int evict_folios(struct lruvec *lruvec, struct scan_control *sc, int swap
+ 	if (list_empty(&list))
+ 		return scanned;
+ retry:
+-	reclaimed = shrink_folio_list(&list, pgdat, sc, &stat, false);
++	reclaimed = shrink_folio_list(&list, pgdat, sc, &stat, false, batch);
+ 	sc->nr_reclaimed += reclaimed;
+ 
+ 	list_for_each_entry_safe_reverse(folio, next, &list, lru) {
++		bool bypass = false;
++
+ 		if (!folio_evictable(folio)) {
+ 			list_del(&folio->lru);
+ 			folio_putback_lru(folio);
+ 			continue;
+ 		}
++		trace_android_vh_evict_folios_bypass(folio, &bypass);
++		if (bypass)
++			continue;
+ 
+ 		if (folio_test_reclaim(folio) &&
+ 		    (folio_test_dirty(folio) || folio_test_writeback(folio))) {
+@@ -6503,6 +6519,11 @@ static bool should_abort_scan(struct lruvec *lruvec, struct scan_control *sc)
+ 	unsigned long nr_to_reclaim = get_nr_to_reclaim(sc);
+ 	bool check_wmarks = false;
+ 	int i;
++#ifdef CONFIG_ANDROID_VENDOR_OEM_DATA
++	bool bypass = false;
++
++	trace_android_vh_mglru_should_abort_scan_ex(&sc->android_vendor_data1, &bypass);
++#endif
+ 
+ 	if (sc->nr_reclaimed >= nr_to_reclaim)
+ 		return true;
+@@ -6539,7 +6560,8 @@ static bool should_abort_scan(struct lruvec *lruvec, struct scan_control *sc)
+ 	return true;
+ }
+ 
+-static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
++static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc,
++				struct memcomp_deferred *batch)
+ {
+ 	long nr_to_scan;
+ 	unsigned long scanned = 0;
+@@ -6556,7 +6578,7 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+ 		if (nr_to_scan <= 0)
+ 			break;
+ 
+-		delta = evict_folios(lruvec, sc, swappiness);
++		delta = evict_folios(lruvec, sc, swappiness, batch);
+ 		if (!delta)
+ 			break;
+ 
+@@ -6574,7 +6596,8 @@ static bool try_to_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+ 	return nr_to_scan < 0;
+ }
+ 
+-static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
++static int shrink_one(struct lruvec *lruvec, struct scan_control *sc,
++		      struct memcomp_deferred *batch)
+ {
+ 	bool success;
+ 	unsigned long scanned = sc->nr_scanned;
+@@ -6600,7 +6623,7 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+ 		memcg_memory_event(memcg, MEMCG_LOW);
+ 	}
+ 
+-	success = try_to_shrink_lruvec(lruvec, sc);
++	success = try_to_shrink_lruvec(lruvec, sc, batch);
+ 
+ 	shrink_slab(sc->gfp_mask, pgdat->node_id, memcg, sc->priority);
+ 
+@@ -6616,7 +6639,8 @@ static int shrink_one(struct lruvec *lruvec, struct scan_control *sc)
+ 
+ #ifdef CONFIG_MEMCG
+ 
+-static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
++static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc,
++			struct memcomp_deferred *batch)
+ {
+ 	int op;
+ 	int gen;
+@@ -6660,7 +6684,7 @@ static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
+ 
+ 		rcu_read_unlock();
+ 
+-		op = shrink_one(lruvec, sc);
++		op = shrink_one(lruvec, sc, batch);
+ 
+ 		rcu_read_lock();
+ 
+@@ -6690,7 +6714,8 @@ static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
+ 		goto restart;
+ }
+ 
+-static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
++static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc,
++				  struct memcomp_deferred *batch)
+ {
+ 	struct blk_plug plug;
+ 
+@@ -6703,7 +6728,7 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
+ 
+ 	set_mm_walk(NULL, sc->proactive);
+ 
+-	if (try_to_shrink_lruvec(lruvec, sc))
++	if (try_to_shrink_lruvec(lruvec, sc, batch))
+ 		lru_gen_rotate_memcg(lruvec, MEMCG_LRU_YOUNG);
+ 
+ 	clear_mm_walk();
+@@ -6713,12 +6738,14 @@ static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc
+ 
+ #else /* !CONFIG_MEMCG */
+ 
+-static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc)
++static void shrink_many(struct pglist_data *pgdat, struct scan_control *sc,
++			struct memcomp_deferred *batch)
+ {
+ 	BUILD_BUG();
+ }
+ 
+-static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
++static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc,
++				  struct memcomp_deferred *batch)
+ {
+ 	BUILD_BUG();
+ }
+@@ -6755,7 +6782,8 @@ static void set_initial_priority(struct pglist_data *pgdat, struct scan_control
+ 	sc->priority = clamp(priority, DEF_PRIORITY / 2, DEF_PRIORITY);
+ }
+ 
+-static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
++static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc,
++				struct memcomp_deferred *batch)
+ {
+ 	struct blk_plug plug;
+ 	unsigned long reclaimed = sc->nr_reclaimed;
+@@ -6782,9 +6810,9 @@ static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *
+ 		sc->nr_reclaimed = 0;
+ 
+ 	if (mem_cgroup_disabled())
+-		shrink_one(&pgdat->__lruvec, sc);
++		shrink_one(&pgdat->__lruvec, sc, batch);
+ 	else
+-		shrink_many(pgdat, sc);
++		shrink_many(pgdat, sc, batch);
+ 
+ 	if (current_is_kswapd())
+ 		sc->nr_reclaimed += reclaimed;
+@@ -7235,7 +7263,7 @@ static int run_eviction(struct lruvec *lruvec, unsigned long seq, struct scan_co
+ 		if (sc->nr_reclaimed >= nr_to_reclaim)
+ 			return 0;
+ 
+-		if (!evict_folios(lruvec, sc, swappiness))
++		if (!evict_folios(lruvec, sc, swappiness, NULL))
+ 			return 0;
+ 
+ 		cond_resched();
+@@ -7471,11 +7499,13 @@ static void lru_gen_age_node(struct pglist_data *pgdat, struct scan_control *sc)
+ {
+ }
+ 
+-static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
++static void lru_gen_shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc,
++				  struct memcomp_deferred *batch)
+ {
+ }
+ 
+-static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc)
++static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *sc,
++				struct memcomp_deferred *batch)
+ {
+ }
+ 
+@@ -7485,7 +7515,8 @@ static void lru_gen_shrink_node(struct pglist_data *pgdat, struct scan_control *
+ extern bool thp_swap_is_free(void);
+ #endif
+ 
+-static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
++static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc,
++			  struct memcomp_deferred *batch)
+ {
+ 	unsigned long nr[NR_LRU_LISTS];
+ 	unsigned long targets[NR_LRU_LISTS];
+@@ -7497,7 +7528,7 @@ static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+ 	struct blk_plug plug;
+ 
+ 	if (lru_gen_enabled() && !global_reclaim(sc)) {
+-		lru_gen_shrink_lruvec(lruvec, sc);
++		lru_gen_shrink_lruvec(lruvec, sc, batch);
+ 		return;
+ 	}
+ 
+@@ -7553,7 +7584,7 @@ static void shrink_lruvec(struct lruvec *lruvec, struct scan_control *sc)
+ 				nr[lru] -= nr_to_scan;
+ 
+ 				nr_reclaimed += shrink_list(lru, nr_to_scan,
+-							    lruvec, sc);
++							    lruvec, sc, batch);
+ 			}
+ 		}
+ 
+@@ -7712,7 +7743,8 @@ static inline bool should_continue_reclaim(struct pglist_data *pgdat,
+ 	return inactive_lru_pages > pages_for_compaction;
+ }
+ 
+-static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
++static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc,
++			       struct memcomp_deferred *batch)
+ {
+ 	struct mem_cgroup *target_memcg = sc->target_mem_cgroup;
+ 	struct mem_cgroup *memcg;
+@@ -7768,7 +7800,7 @@ static void shrink_node_memcgs(pg_data_t *pgdat, struct scan_control *sc)
+ 		reclaimed = sc->nr_reclaimed;
+ 		scanned = sc->nr_scanned;
+ 
+-		shrink_lruvec(lruvec, sc);
++		shrink_lruvec(lruvec, sc, batch);
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+ 		/* Don't reclaim slab for cont-pte huegpage */
+@@ -7859,7 +7891,8 @@ static bool memcomp_writeback_high_pressure(pg_data_t *pgdat,
+ }
+ #endif
+ 
+-static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
++static void shrink_node(pg_data_t *pgdat, struct scan_control *sc,
++			struct memcomp_deferred *batch)
+ {
+ 	struct reclaim_state *reclaim_state = current->reclaim_state;
+ 	unsigned long nr_reclaimed, nr_scanned;
+@@ -7876,7 +7909,7 @@ static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
+ #endif
+ 	trace_android_vh_shrink_node(pgdat, sc->target_mem_cgroup);
+ 	if (lru_gen_enabled() && global_reclaim(sc)) {
+-		lru_gen_shrink_node(pgdat, sc);
++		lru_gen_shrink_node(pgdat, sc, batch);
+ #ifdef CONFIG_MEMCOMP
+ 		goto out_memcomp_writeback;
+ #else
+@@ -7899,7 +7932,7 @@ static void shrink_node(pg_data_t *pgdat, struct scan_control *sc)
+ 
+ 	prepare_scan_count(pgdat, sc);
+ 
+-	shrink_node_memcgs(pgdat, sc);
++	shrink_node_memcgs(pgdat, sc, batch);
+ 
+ 	if (reclaim_state) {
+ 		sc->nr_reclaimed += reclaim_state->reclaimed_slab;
+@@ -8066,7 +8099,8 @@ static void consider_reclaim_throttle(pg_data_t *pgdat, struct scan_control *sc)
+  * If a zone is deemed to be full of pinned pages then just give it a light
+  * scan then give up on it.
+  */
+-static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
++static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc,
++			 struct memcomp_deferred *batch)
+ {
+ 	struct zoneref *z;
+ 	struct zone *zone;
+@@ -8145,7 +8179,7 @@ static void shrink_zones(struct zonelist *zonelist, struct scan_control *sc)
+ 		if (zone->zone_pgdat == last_pgdat)
+ 			continue;
+ 		last_pgdat = zone->zone_pgdat;
+-		shrink_node(zone->zone_pgdat, sc);
++		shrink_node(zone->zone_pgdat, sc, batch);
+ 	}
+ 
+ 	if (first_pgdat)
+@@ -8220,7 +8254,8 @@ static void snapshot_chp_refaults(struct mem_cgroup *target_memcg, pg_data_t *pg
+  * 		else, the number of pages reclaimed
+  */
+ static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
+-					  struct scan_control *sc)
++					  struct scan_control *sc,
++					  struct memcomp_deferred *batch)
+ {
+ 	int initial_priority = sc->priority;
+ 	pg_data_t *last_pgdat;
+@@ -8239,7 +8274,7 @@ static unsigned long do_try_to_free_pages(struct zonelist *zonelist,
+ 			vmpressure_prio(sc->gfp_mask, sc->target_mem_cgroup,
+ 					sc->priority);
+ 		sc->nr_scanned = 0;
+-		shrink_zones(zonelist, sc);
++		shrink_zones(zonelist, sc, batch);
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+ 		if (sc->gfp_mask & POOL_USER_ALLOC_MASK &&
+@@ -8512,7 +8547,7 @@ unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
+ 	trace_mm_vmscan_direct_reclaim_begin(order, sc.gfp_mask);
+ 	trace_android_vh_direct_reclaim_begin(&prio);
+ 
+-	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
++	nr_reclaimed = do_try_to_free_pages(zonelist, &sc, NULL);
+ 
+ 	trace_android_vh_direct_reclaim_end(prio);
+ 	trace_mm_vmscan_direct_reclaim_end(nr_reclaimed);
+@@ -8640,7 +8675,7 @@ unsigned long try_to_free_cont_pte_hugepages(struct zonelist *zonelist,
+ 
+ 	atomic64_add(1, &perf_stat.direct_reclaim_stat[POOL_DIRECT_RECLAIM_ENTER]);
+ 	set_task_reclaim_state(current, &sc.reclaim_state);
+-	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
++	nr_reclaimed = do_try_to_free_pages(zonelist, &sc, NULL);
+ 	set_task_reclaim_state(current, NULL);
+ 
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+@@ -8686,7 +8721,7 @@ unsigned long mem_cgroup_shrink_node(struct mem_cgroup *memcg,
+ 	 * will pick up pages from other mem cgroup's as well. We hack
+ 	 * the priority and make it zero.
+ 	 */
+-	shrink_lruvec(lruvec, &sc);
++	shrink_lruvec(lruvec, &sc, NULL);
+ 
+ 	trace_mm_vmscan_memcg_softlimit_reclaim_end(sc.nr_reclaimed);
+ 
+@@ -8704,8 +8739,8 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ 	unsigned int noreclaim_flag;
+ #ifdef CONFIG_MEMCOMP
+ 	struct memcomp_deferred mc_deferred;
+-	bool mc_proactive = false;
+ #endif
++	struct memcomp_deferred *batch = NULL;
+ 	struct scan_control sc = {
+ 		.nr_to_reclaim = max(nr_pages, SWAP_CLUSTER_MAX),
+ 		.gfp_mask = (current_gfp_context(gfp_mask) & GFP_RECLAIM_MASK) |
+@@ -8744,8 +8779,7 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ 		memcomp_deferred_init(&mc_deferred);
+ 		memcomp_deferred_bind(&mc_deferred, MEMCOMP_RECLAIM_PROACTIVE,
+ 				      memcg, false, true);
+-		sc.memcomp = &mc_deferred;
+-		mc_proactive = true;
++		batch = &mc_deferred;
+ 	}
+ #endif
+ 
+@@ -8753,10 +8787,10 @@ unsigned long try_to_free_mem_cgroup_pages(struct mem_cgroup *memcg,
+ 	trace_mm_vmscan_memcg_reclaim_begin(0, sc.gfp_mask);
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 
+-	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
++	nr_reclaimed = do_try_to_free_pages(zonelist, &sc, batch);
+ 
+ #ifdef CONFIG_MEMCOMP
+-	if (mc_proactive) {
++	if (batch) {
+ 		memcomp_flush_deferred(&mc_deferred, &sc);
+ 		nr_reclaimed = sc.nr_reclaimed;
+ 	}
+@@ -8976,7 +9010,7 @@ static bool prepare_kswapd_sleep(pg_data_t *pgdat, int order,
+  * This is used to determine if the scanning priority needs to be raised.
+  */
+ static bool kswapd_shrink_node(pg_data_t *pgdat,
+-			       struct scan_control *sc)
++			       struct scan_control *sc, struct memcomp_deferred *batch)
+ {
+ 	struct zone *zone;
+ 	int z;
+@@ -9005,7 +9039,8 @@ static bool kswapd_shrink_node(pg_data_t *pgdat,
+ 	 * Historically care was taken to put equal pressure on all zones but
+ 	 * now pressure is applied based on node LRU order.
+ 	 */
+-	shrink_node(pgdat, sc);
++	trace_android_rvh_kswapd_shrink_node(&sc->nr_to_reclaim);
++	shrink_node(pgdat, sc, batch);
+ 
+ 	/*
+ 	 * Fragmentation may mean that the system cannot be rebalanced for
+@@ -9059,9 +9094,9 @@ clear_reclaim_active(pg_data_t *pgdat, int highest_zoneidx)
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+ /* perf: a chp stub for splitting backtraces of  basepage and hugepages */
+ static noinline bool kswapd_chp_shrink_node(pg_data_t *pgdat,
+-			       struct scan_control *sc)
++			       struct scan_control *sc, struct memcomp_deferred *batch)
+ {
+-	return kswapd_shrink_node(pgdat, sc);
++	return kswapd_shrink_node(pgdat, sc, batch);
+ }
+ #endif
+ 
+@@ -9096,6 +9131,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ #ifdef CONFIG_MEMCOMP
+ 	struct memcomp_deferred mc_deferred;
+ #endif
++	struct memcomp_deferred *batch = NULL;
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+ 	s64 time;
+ 	s64 reclaim_seq;
+@@ -9103,7 +9139,7 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 
+ #ifdef CONFIG_MEMCOMP
+ 	memcomp_deferred_init(&mc_deferred);
+-	sc.memcomp = &mc_deferred;
++	batch = &mc_deferred;
+ #endif
+ 	set_task_reclaim_state(current, &sc.reclaim_state);
+ 	psi_memstall_enter(&pflags);
+@@ -9253,11 +9289,11 @@ static int balance_pgdat(pg_data_t *pgdat, int order, int highest_zoneidx)
+ 		 */
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+ 		if (sc.gfp_mask & POOL_USER_ALLOC_MASK) {
+-			if (kswapd_chp_shrink_node(pgdat, &sc))
++			if (kswapd_chp_shrink_node(pgdat, &sc, batch))
+ 				raise_priority = false;
+ 		} else
+ #endif
+-			if (kswapd_shrink_node(pgdat, &sc))
++			if (kswapd_shrink_node(pgdat, &sc, batch))
+ 				raise_priority = false;
+ 
+ #if defined(CONFIG_CONT_PTE_HUGEPAGE) && CONFIG_POOL_ASYNC_RECLAIM
+@@ -9666,7 +9702,7 @@ unsigned long shrink_all_memory(unsigned long nr_to_reclaim)
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 	set_task_reclaim_state(current, &sc.reclaim_state);
+ 
+-	nr_reclaimed = do_try_to_free_pages(zonelist, &sc);
++	nr_reclaimed = do_try_to_free_pages(zonelist, &sc, NULL);
+ 
+ 	set_task_reclaim_state(current, NULL);
+ 	memalloc_noreclaim_restore(noreclaim_flag);
+@@ -9854,7 +9890,7 @@ static int __node_reclaim(struct pglist_data *pgdat, gfp_t gfp_mask, unsigned in
+ 		 * priorities until we have enough memory freed.
+ 		 */
+ 		do {
+-			shrink_node(pgdat, &sc);
++			shrink_node(pgdat, &sc, NULL);
+ 		} while (sc.nr_reclaimed < nr_pages && --sc.priority >= 0);
+ 	}
+ 
